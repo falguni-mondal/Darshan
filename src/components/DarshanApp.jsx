@@ -2,11 +2,14 @@
 
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { SlidersHorizontal, Sparkles, RotateCcw } from 'lucide-react';
+import { SlidersHorizontal, RotateCcw, SkipForward } from 'lucide-react';
 import {
   db,
+  savePlaylistToDb,
+  deletePlaylistFromDb,
   upsertUnfinishedEpisode,
   removeUnfinishedEpisode,
+  clearUnfinishedEpisodes,
 } from '@/lib/db';
 import {
   getActiveSession,
@@ -14,8 +17,19 @@ import {
   getLastWatchedSnapshot,
   saveLastWatchedSnapshot,
   clearLastWatchedSnapshot,
+  getPlayerPrefs,
 } from '@/lib/storage';
 import { qualifiesAsUnfinished, formatTime } from '@/lib/youtube';
+import { isCloudSyncEnabled } from '@/lib/firebase';
+import {
+  getDeviceId,
+  initViewerPresence,
+  publishViewerState,
+  publishPlaylistsIndex,
+  publishUnfinishedQueue,
+  subscribeToRoom,
+} from '@/lib/cloudSync';
+import DiyaMark from '@/components/DiyaMark';
 import DarshanPlayer from '@/components/player/DarshanPlayer';
 import CompletionChoice from '@/components/player/CompletionChoice';
 import UnfinishedTeaser from '@/components/unfinished/UnfinishedTeaser';
@@ -31,19 +45,27 @@ export default function DarshanApp() {
   const [hydrated, setHydrated] = useState(false);
   const [autoPlayNext, setAutoPlayNext] = useState(false);
 
-  // Unfinished Episodes UI & Completion Choice state
+  const [cloudEnabled, setCloudEnabled] = useState(false);
+  const [roomData, setRoomData] = useState(null);
+
   const [unfinishedListOpen, setUnfinishedListOpen] = useState(false);
   const [completionPrompt, setCompletionPrompt] = useState(null);
 
-  // Curator Mode state
   const [gateOpen, setGateOpen] = useState(false);
   const [curatorOpen, setCuratorOpen] = useState(false);
   const [holdProgress, setHoldProgress] = useState(0);
   const holdStartRef = useRef(null);
   const holdFrameRef = useRef(null);
 
-  // Track live playback seconds so switching to an unfinished episode snapshots the exact second
-  const livePlaybackRef = useRef({ seconds: 0, duration: 0 });
+  const remoteControlRef = useRef(null);
+  const lastHandledCommandIdRef = useRef(null);
+  const syncedCloudPlaylistsRef = useRef(new Set());
+  const livePlaybackRef = useRef({
+    seconds: 0,
+    duration: 0,
+    isPlaying: false,
+    availableQualities: [],
+  });
 
   const playlists = useLiveQuery(
     async () => {
@@ -70,6 +92,7 @@ export default function DarshanApp() {
 
   useEffect(() => {
     syncSessionFromStorage();
+    setCloudEnabled(isCloudSyncEnabled());
     setHydrated(true);
   }, [syncSessionFromStorage]);
 
@@ -82,9 +105,9 @@ export default function DarshanApp() {
   );
 
   const activeEpisode = activePlaylist?.episodes?.[activeEpisodeIndex] || null;
+  const upNextEpisode = activePlaylist?.episodes?.[activeEpisodeIndex + 1] || null;
   const isUnfinishedMode = activeSession?.mode === 'unfinished';
 
-  // Resolve human-readable info for lastWatchedSnapshot
   const lastWatchedInfo = useMemo(() => {
     if (!lastSnapshot) return null;
     const pl = playlists.find((p) => p.id === lastSnapshot.playlistId);
@@ -100,7 +123,6 @@ export default function DarshanApp() {
     };
   }, [lastSnapshot, playlists]);
 
-  // 3-second long-press handler on the Darshan crest
   function startCrestHold() {
     holdStartRef.current = performance.now();
 
@@ -129,7 +151,6 @@ export default function DarshanApp() {
     setHoldProgress(0);
   }
 
-  // Helper: capture current episode to Unfinished Queue if >15s and <90% watched
   const maybeRecordUnfinished = useCallback(
     async (seconds, duration) => {
       if (!activePlaylist || !activeEpisode) return;
@@ -154,7 +175,11 @@ export default function DarshanApp() {
     (playlistId, episodeIndex, videoId, seconds = 0, shouldAutoPlay = true, mode = 'main') => {
       setCompletionPrompt(null);
       setAutoPlayNext(shouldAutoPlay);
-      livePlaybackRef.current = { seconds, duration: 0 };
+      livePlaybackRef.current = {
+        ...livePlaybackRef.current,
+        seconds,
+        isPlaying: shouldAutoPlay,
+      };
 
       if (mode === 'main') {
         clearLastWatchedSnapshot();
@@ -172,10 +197,173 @@ export default function DarshanApp() {
     [syncSessionFromStorage]
   );
 
-  // Continuous 3-second heartbeat + pause/visibility save
+  const pushLiveCloudState = useCallback(
+    (seconds, duration, isPlaying, prefsOverride, qualitiesOverride) => {
+      if (!cloudEnabled || !activePlaylist || !activeEpisode) return;
+      publishViewerState({
+        playlistId: activePlaylist.id,
+        playlistTitle: activePlaylist.title,
+        episodeIndex: activeEpisode.episodeIndex,
+        episodeCount: activePlaylist.episodeCount,
+        videoId: activeEpisode.videoId,
+        episodeTitle: activeEpisode.title,
+        thumbnailUrl: activeEpisode.thumbnailUrl || '',
+        seconds: Math.max(0, Math.floor(seconds || 0)),
+        duration: Math.max(0, Math.floor(duration || activeEpisode.durationSeconds || 0)),
+        isPlaying: Boolean(isPlaying),
+        mode: activeSession?.mode || 'main',
+        playerPrefs: prefsOverride || getPlayerPrefs(),
+        availableQualities:
+          qualitiesOverride || livePlaybackRef.current.availableQualities || [],
+      });
+    },
+    [cloudEnabled, activePlaylist, activeEpisode, activeSession?.mode]
+  );
+
+  useEffect(() => {
+    if (!cloudEnabled || !hydrated) return;
+    if (playlists.length > 0) {
+      publishPlaylistsIndex(playlists);
+    }
+  }, [cloudEnabled, hydrated, playlists]);
+
+  useEffect(() => {
+    if (!cloudEnabled || !hydrated) return;
+    publishUnfinishedQueue(unfinishedEpisodes);
+  }, [cloudEnabled, hydrated, unfinishedEpisodes]);
+
+  // Auto-pull any playlists listed in cloud room that aren't in this device's local Dexie yet
+  useEffect(() => {
+    if (!cloudEnabled || !Array.isArray(roomData?.playlists) || !db) return;
+
+    roomData.playlists.forEach(async (plMeta) => {
+      if (!plMeta?.id || syncedCloudPlaylistsRef.current.has(plMeta.id)) return;
+      syncedCloudPlaylistsRef.current.add(plMeta.id);
+
+      const exists = await db.playlists.get(plMeta.id);
+      if (exists) return;
+
+      try {
+        const res = await fetch(`/api/playlist?id=${encodeURIComponent(plMeta.id)}`);
+        if (res.ok) {
+          const fullPl = await res.json();
+          await savePlaylistToDb(fullPl);
+        }
+      } catch {
+        syncedCloudPlaylistsRef.current.delete(plMeta.id);
+      }
+    });
+  }, [cloudEnabled, roomData?.playlists]);
+
+  // Presence + Live Room Subscription + Incoming Remote Command Executor
+  useEffect(() => {
+    if (!cloudEnabled) return;
+
+    const stopPresence = initViewerPresence();
+    const stopRoom = subscribeToRoom(async (data) => {
+      setRoomData(data);
+
+      const cmd = data?.command;
+      if (!cmd || !cmd.id) return;
+      if (cmd.id === lastHandledCommandIdRef.current) return;
+      if (cmd.senderId === getDeviceId()) {
+        lastHandledCommandIdRef.current = cmd.id;
+        return;
+      }
+
+      const isFresh = Date.now() - (cmd.issuedAt || 0) < 120000;
+      lastHandledCommandIdRef.current = cmd.id;
+      if (!isFresh) return;
+
+      const payload = cmd.payload || {};
+
+      switch (cmd.type) {
+        case 'PLAY':
+          remoteControlRef.current?.play?.();
+          break;
+        case 'PAUSE':
+          remoteControlRef.current?.pause?.();
+          break;
+        case 'SEEK':
+          remoteControlRef.current?.seekTo?.(payload.seconds ?? 0);
+          break;
+        case 'SET_PREFS':
+          remoteControlRef.current?.applyRemotePrefs?.(payload);
+          break;
+        case 'SELECT_EPISODE':
+          if (payload.playlistId && payload.videoId) {
+            const existing = await db?.playlists.get(payload.playlistId);
+            if (!existing) {
+              try {
+                const res = await fetch(
+                  `/api/playlist?id=${encodeURIComponent(payload.playlistId)}`
+                );
+                if (res.ok) {
+                  const plData = await res.json();
+                  await savePlaylistToDb(plData);
+                }
+              } catch {
+                // Ignore
+              }
+            }
+            handleSelectEpisode(
+              payload.playlistId,
+              payload.episodeIndex ?? 0,
+              payload.videoId,
+              payload.seconds ?? 0,
+              true,
+              payload.mode || 'main'
+            );
+          }
+          break;
+        case 'ADD_PLAYLIST':
+          if (payload.playlistId) {
+            try {
+              const res = await fetch(
+                `/api/playlist?id=${encodeURIComponent(payload.playlistId)}`
+              );
+              if (res.ok) {
+                const plData = await res.json();
+                await savePlaylistToDb(plData);
+              }
+            } catch {
+              // Ignore
+            }
+          }
+          break;
+        case 'DELETE_PLAYLIST':
+          if (payload.playlistId) {
+            await deletePlaylistFromDb(payload.playlistId);
+          }
+          break;
+        case 'REMOVE_UNFINISHED':
+          if (payload.videoId) {
+            await removeUnfinishedEpisode(payload.videoId);
+          }
+          break;
+        case 'CLEAR_UNFINISHED':
+          await clearUnfinishedEpisodes();
+          break;
+        default:
+          break;
+      }
+    });
+
+    return () => {
+      stopPresence();
+      stopRoom();
+    };
+  }, [cloudEnabled, handleSelectEpisode]);
+
   const handleSaveProgress = useCallback(
-    (seconds, duration) => {
-      livePlaybackRef.current = { seconds, duration };
+    (seconds, duration, isPlaying = false, prefsOverride = null, qualitiesOverride = null) => {
+      livePlaybackRef.current = {
+        seconds,
+        duration,
+        isPlaying,
+        availableQualities:
+          qualitiesOverride || livePlaybackRef.current.availableQualities,
+      };
       if (!activePlaylist || !activeEpisode) return;
 
       saveActiveSession({
@@ -186,7 +374,8 @@ export default function DarshanApp() {
         mode: activeSession?.mode || 'main',
       });
 
-      // If currently watching an unfinished episode, keep its saved timestamp fresh in-place
+      pushLiveCloudState(seconds, duration, isPlaying, prefsOverride, qualitiesOverride);
+
       if (activeSession?.mode === 'unfinished' && qualifiesAsUnfinished(seconds, duration)) {
         upsertUnfinishedEpisode({
           videoId: activeEpisode.videoId,
@@ -200,10 +389,22 @@ export default function DarshanApp() {
         });
       }
     },
-    [activePlaylist, activeEpisode, activeSession?.mode]
+    [activePlaylist, activeEpisode, activeSession?.mode, pushLiveCloudState]
   );
 
-  // Previous Episode
+  const handlePlaybackStatusChange = useCallback(
+    ({ isPlaying, seconds, duration, prefs, availableQualities }) => {
+      livePlaybackRef.current = {
+        seconds,
+        duration,
+        isPlaying,
+        availableQualities: availableQualities || [],
+      };
+      pushLiveCloudState(seconds, duration, isPlaying, prefs, availableQualities);
+    },
+    [pushLiveCloudState]
+  );
+
   const handlePrevEpisode = useCallback(
     async (currentSec, currentDur) => {
       if (!activePlaylist || activeEpisodeIndex <= 0) return;
@@ -215,7 +416,6 @@ export default function DarshanApp() {
     [activePlaylist, activeEpisodeIndex, maybeRecordUnfinished, handleSelectEpisode]
   );
 
-  // Next Episode (checks 15s–90% threshold and saves to Unfinished Queue before advancing)
   const handleNextEpisode = useCallback(
     async (currentSec, currentDur) => {
       if (!activePlaylist) return;
@@ -227,16 +427,13 @@ export default function DarshanApp() {
     [activePlaylist, activeEpisodeIndex, maybeRecordUnfinished, handleSelectEpisode]
   );
 
-  // Open an episode from the Unfinished Episodes List
   const handleResumeUnfinished = useCallback(
     async (item) => {
-      // Save current main session into lastWatchedSnapshot so "Continue Last Watched" returns accurately
       if (activePlaylist && activeEpisode) {
         const liveSec = livePlaybackRef.current.seconds || activeSession?.seconds || 0;
         const liveDur = livePlaybackRef.current.duration || activeEpisode.durationSeconds || 0;
 
         if (activeSession?.mode === 'unfinished') {
-          // Update the unfinished episode we're leaving in-place
           await maybeRecordUnfinished(liveSec, liveDur);
         } else if (activeEpisode.videoId !== item.videoId) {
           saveLastWatchedSnapshot({
@@ -260,7 +457,6 @@ export default function DarshanApp() {
     [activePlaylist, activeEpisode, activeSession, maybeRecordUnfinished, handleSelectEpisode]
   );
 
-  // Return manually to Last Watched mid-episode
   const handleReturnToLastWatched = useCallback(async () => {
     if (!lastWatchedInfo) return;
     if (activeSession?.mode === 'unfinished') {
@@ -279,16 +475,12 @@ export default function DarshanApp() {
     );
   }, [lastWatchedInfo, activeSession, activeEpisode, maybeRecordUnfinished, handleSelectEpisode]);
 
-  // Episode Finished (YT.PlayerState.ENDED)
   const handleEpisodeEnded = useCallback(async () => {
     if (!activePlaylist || !activeEpisode) return;
 
-    // Always remove completed episode from Unfinished Queue if present
     await removeUnfinishedEpisode(activeEpisode.videoId);
-
     const nextEp = activePlaylist.episodes[activeEpisodeIndex + 1] || null;
 
-    // If this episode was opened from the Unfinished list, show the 2-button Cross-Playlist Choice!
     if (activeSession?.mode === 'unfinished') {
       const nextSame = nextEp
         ? {
@@ -309,11 +501,17 @@ export default function DarshanApp() {
       }
     }
 
-    // Normal sequential auto-advance
     if (nextEp) {
       handleSelectEpisode(activePlaylist.id, nextEp.episodeIndex, nextEp.videoId, 0, true, 'main');
     }
-  }, [activePlaylist, activeEpisode, activeEpisodeIndex, activeSession?.mode, lastWatchedInfo, handleSelectEpisode]);
+  }, [
+    activePlaylist,
+    activeEpisode,
+    activeEpisodeIndex,
+    activeSession?.mode,
+    lastWatchedInfo,
+    handleSelectEpisode,
+  ]);
 
   const completionOverlay = completionPrompt ? (
     <CompletionChoice
@@ -347,10 +545,9 @@ export default function DarshanApp() {
   ) : null;
 
   return (
-    <main className="min-h-dvh bg-canvas text-ivory">
-      {/* Compact Midnight Sanctum Top Bar */}
-      <header className="sticky top-0 z-30 bg-canvas/90 backdrop-blur-md border-b border-border-subtle/70">
-        <div className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+    <div className="min-h-dvh flex flex-col text-ivory">
+      <header className="sticky top-0 z-30 bg-canvas/85 backdrop-blur-md border-b border-border-subtle/50">
+        <div className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8 h-16 sm:h-[72px] flex items-center justify-between gap-4">
           <button
             type="button"
             onPointerDown={startCrestHold}
@@ -359,25 +556,30 @@ export default function DarshanApp() {
             onPointerCancel={cancelCrestHold}
             onContextMenu={(e) => e.preventDefault()}
             title="Hold for 3 seconds to open Curator Mode"
-            className="relative text-left select-none py-1 focus:outline-none cursor-pointer"
+            className="group relative flex items-center gap-3 text-left select-none py-1 focus:outline-none cursor-pointer"
           >
-            <span className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ivory">
-              Darshan <span className="text-diya font-semibold">দর্শন</span>
-            </span>
-            <span
-              className="block h-0.5 rounded-full bg-diya transition-opacity duration-150 mt-0.5"
-              style={{
-                width: `${holdProgress}%`,
-                opacity: holdProgress > 0 ? 1 : 0,
-              }}
-            />
+            <DiyaMark className="w-9 h-9 sm:w-10 sm:h-10 shrink-0" />
+            <div>
+              <span className="font-display text-2xl sm:text-[28px] font-bold tracking-tight text-ivory leading-none block">
+                Darshan <span className="text-diya font-semibold">দর্শন</span>
+              </span>
+              <span
+                className="block h-0.5 rounded-full bg-diya transition-opacity duration-150 mt-1"
+                style={{
+                  width: `${holdProgress}%`,
+                  opacity: holdProgress > 0 ? 1 : 0,
+                }}
+              />
+            </div>
           </button>
 
           {activePlaylist && activeEpisode && (
-            <div className="hidden sm:flex items-center gap-2 text-sm text-moonstone truncate max-w-md">
-              <span className="truncate text-ivory/90 font-medium">{activePlaylist.title}</span>
-              <span>·</span>
-              <span className="font-mono tabular-nums-strict text-diya shrink-0">
+            <div className="flex items-center gap-2.5 text-sm text-moonstone min-w-0">
+              <span className="hidden sm:inline truncate max-w-[260px] text-ivory/90 font-medium">
+                {activePlaylist.title}
+              </span>
+              <span className="hidden sm:inline text-border-subtle">·</span>
+              <span className="font-mono tabular-nums-strict text-diya font-medium shrink-0">
                 পর্ব {activeEpisode.episodeIndex + 1} / {activePlaylist.episodeCount}
               </span>
             </div>
@@ -385,17 +587,12 @@ export default function DarshanApp() {
         </div>
       </header>
 
-      {/* Main Viewer Stage */}
-      <div className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8 py-5 sm:py-8 space-y-6">
-        {/* Subtle Return Banner when watching an Unfinished Episode */}
+      <main className="flex-1 mx-auto w-full max-w-5xl px-4 sm:px-6 lg:px-8 py-5 sm:py-8 space-y-6 sm:space-y-8">
         {isUnfinishedMode && lastWatchedInfo && (
-          <div className="rounded-2xl bg-surface border border-peacock/50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="rounded-2xl bg-surface/95 border border-peacock/50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="text-sm">
               <span className="text-peacock-bright font-semibold">অসম্পূর্ণ পর্ব চলছে</span>
-              <span className="text-moonstone">
-                {' '}
-                · Finishing an unfinished episode
-              </span>
+              <span className="text-moonstone"> · Finishing an unfinished episode</span>
             </div>
             <button
               type="button"
@@ -403,9 +600,7 @@ export default function DarshanApp() {
               className="min-h-[44px] px-4 rounded-xl bg-peacock hover:bg-peacock-bright text-ivory text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors duration-150 cursor-pointer shrink-0"
             >
               <RotateCcw className="w-4 h-4" />
-              <span>
-                আগের দেখায় ফিরুন ({formatTime(lastWatchedInfo.seconds)})
-              </span>
+              <span>আগের দেখায় ফিরুন ({formatTime(lastWatchedInfo.seconds)})</span>
             </button>
           </div>
         )}
@@ -413,56 +608,114 @@ export default function DarshanApp() {
         {!hydrated ? (
           <div className="aspect-video w-full rounded-3xl bg-surface border border-border-subtle animate-pulse" />
         ) : !activePlaylist || !activeEpisode ? (
-          <section className="rounded-3xl bg-surface border border-border-subtle p-8 sm:p-12 text-center space-y-5">
-            <div className="w-16 h-16 rounded-2xl bg-diya-muted/70 border border-diya/30 flex items-center justify-center text-diya mx-auto">
-              <Sparkles className="w-8 h-8" />
+          <section className="relative overflow-hidden rounded-3xl bg-surface/90 border border-border-subtle px-6 py-12 sm:px-12 sm:py-16 text-center shadow-2xl">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-[420px] h-[220px] rounded-full bg-diya/12 blur-3xl"
+            />
+            <div className="relative z-10 max-w-lg mx-auto flex flex-col items-center space-y-6">
+              <DiyaMark className="w-20 h-20 shadow-xl" />
+              <div className="space-y-2.5">
+                <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-ivory">
+                  দর্শনে স্বাগতম
+                </h1>
+                <p className="text-base text-moonstone leading-relaxed">
+                  Add your first serial playlist inside Curator Studio. Once added, Darshan opens
+                  directly to the current episode with zero ads or clutter.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGateOpen(true)}
+                className="inline-flex items-center justify-center gap-2.5 min-h-[56px] px-8 rounded-2xl bg-diya hover:bg-diya-hover active:scale-[0.98] text-canvas font-bold text-base shadow-lg transition-transform duration-150 cursor-pointer"
+              >
+                <SlidersHorizontal className="w-5 h-5" />
+                <span>Open Curator Setup</span>
+              </button>
             </div>
-            <div className="space-y-2 max-w-md mx-auto">
-              <h1 className="font-display text-2xl sm:text-3xl font-bold text-ivory">
-                দর্শনে স্বাগতম · Welcome to Darshan
-              </h1>
-              <p className="text-base text-moonstone">
-                Add your first YouTube serial playlist in Curator Studio. Once added, Darshan opens
-                straight to the current episode with zero clutter.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setGateOpen(true)}
-              className="inline-flex items-center justify-center gap-2.5 min-h-[56px] px-7 rounded-2xl bg-diya hover:bg-diya-hover text-canvas font-semibold text-base transition-colors duration-200 cursor-pointer"
-            >
-              <SlidersHorizontal className="w-5 h-5" />
-              <span>Open Curator Setup</span>
-            </button>
           </section>
         ) : (
           <>
-            <DarshanPlayer
-              playlist={activePlaylist}
-              episode={activeEpisode}
-              initialSeconds={
-                activeSession?.videoId === activeEpisode.videoId
-                  ? activeSession.seconds || 0
-                  : 0
-              }
-              autoPlayOnChange={autoPlayNext}
-              overlayContent={completionOverlay}
-              onSaveProgress={handleSaveProgress}
-              onRequestPrev={handlePrevEpisode}
-              onRequestNext={handleNextEpisode}
-              onEpisodeEnded={handleEpisodeEnded}
-            />
+            <div className="relative">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -inset-x-4 -top-6 h-40 rounded-full bg-diya/8 blur-3xl"
+              />
+              <div className="relative">
+                <DarshanPlayer
+                  playlist={activePlaylist}
+                  episode={activeEpisode}
+                  initialSeconds={
+                    activeSession?.videoId === activeEpisode.videoId
+                      ? activeSession.seconds || 0
+                      : 0
+                  }
+                  autoPlayOnChange={autoPlayNext}
+                  overlayContent={completionOverlay}
+                  remoteControlRef={remoteControlRef}
+                  onSaveProgress={handleSaveProgress}
+                  onPlaybackStatusChange={handlePlaybackStatusChange}
+                  onRequestPrev={handlePrevEpisode}
+                  onRequestNext={handleNextEpisode}
+                  onEpisodeEnded={handleEpisodeEnded}
+                />
+              </div>
+            </div>
 
-            {/* Landing Page Unfinished Episodes Teaser (Directly Below the Player) */}
             <UnfinishedTeaser
               unfinishedEpisodes={unfinishedEpisodes}
               onOpenList={() => setUnfinishedListOpen(true)}
             />
+
+            {upNextEpisode && (
+              <section aria-label="Up next episode" className="pt-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleNextEpisode(
+                      livePlaybackRef.current.seconds || activeSession?.seconds || 0,
+                      livePlaybackRef.current.duration || activeEpisode.durationSeconds || 0
+                    )
+                  }
+                  className="group w-full text-left rounded-2xl bg-surface/65 hover:bg-surface border border-border-subtle/70 hover:border-peacock/50 px-4 py-3.5 flex items-center gap-4 transition-colors duration-200 cursor-pointer"
+                >
+                  {upNextEpisode.thumbnailUrl && (
+                    <img
+                      src={upNextEpisode.thumbnailUrl}
+                      alt=""
+                      className="w-24 sm:w-28 aspect-video rounded-xl object-cover bg-canvas shrink-0 opacity-85 group-hover:opacity-100 transition-opacity duration-200"
+                    />
+                  )}
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <p className="text-xs sm:text-sm font-medium text-peacock-bright">
+                      পরের পর্ব · Up Next (পর্ব {upNextEpisode.episodeIndex + 1})
+                    </p>
+                    <p className="font-display text-sm sm:text-base font-semibold text-ivory truncate">
+                      {upNextEpisode.title}
+                    </p>
+                    {upNextEpisode.durationSeconds > 0 && (
+                      <p className="font-mono tabular-nums-strict text-xs text-moonstone">
+                        {formatTime(upNextEpisode.durationSeconds)}
+                      </p>
+                    )}
+                  </div>
+                  <div className="w-11 h-11 rounded-xl bg-surface-elevated group-hover:bg-peacock text-ivory flex items-center justify-center shrink-0 transition-colors duration-200">
+                    <SkipForward className="w-5 h-5" />
+                  </div>
+                </button>
+              </section>
+            )}
           </>
         )}
-      </div>
+      </main>
 
-      {/* Cross-Playlist Unfinished Episodes List Drawer */}
+      <footer className="mx-auto w-full max-w-5xl px-4 sm:px-6 lg:px-8 py-6 text-center text-xs text-moonstone/70">
+        Darshan দর্শন · Hold the emblem at top-left for 3 seconds to open Curator Studio
+        {cloudEnabled && (
+          <span className="text-peacock-bright"> · Cloud Sync Connected</span>
+        )}
+      </footer>
+
       <UnfinishedList
         isOpen={unfinishedListOpen}
         onClose={() => setUnfinishedListOpen(false)}
@@ -471,7 +724,6 @@ export default function DarshanApp() {
         onResumeUnfinished={handleResumeUnfinished}
       />
 
-      {/* PIN Gate & Curator Studio */}
       <CuratorGate
         isOpen={gateOpen}
         onClose={() => setGateOpen(false)}
@@ -487,11 +739,13 @@ export default function DarshanApp() {
         playlists={playlists}
         activeSession={activeSession}
         unfinishedEpisodes={unfinishedEpisodes}
+        roomData={roomData}
+        cloudEnabled={cloudEnabled}
         onSelectEpisode={(plId, idx, vid, sec) =>
           handleSelectEpisode(plId, idx, vid, sec, true, 'main')
         }
         onStateChanged={syncSessionFromStorage}
       />
-    </main>
+    </div>
   );
 }

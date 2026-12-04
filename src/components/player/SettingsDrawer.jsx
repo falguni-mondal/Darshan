@@ -2,29 +2,55 @@
 
 import { X, Subtitles, Sliders, Lock, Sun } from 'lucide-react';
 
-const QUALITY_OPTIONS = [
-  { value: 'hd720', label: '720p HD (Default)' },
-  { value: 'large', label: '480p Standard' },
-  { value: 'medium', label: '360p Data Saver' },
-  { value: 'default', label: 'Auto' },
-];
-
-const QUALITY_READABLE = {
-  highres: '4K / 1440p',
+export const QUALITY_LABELS = {
+  highres: '4K / Original',
+  hd2160: '2160p 4K',
+  hd1440: '1440p QHD',
   hd1080: '1080p HD',
-  hd720: '720p HD',
+  hd720: '720p HD (Default)',
   large: '480p',
   medium: '360p',
   small: '240p',
   tiny: '144p',
+  auto: 'Auto',
   default: 'Auto',
 };
+
+const FALLBACK_QUALITIES = ['hd1080', 'hd720', 'large', 'medium', 'small', 'default'];
+
+export function buildQualityOptions(availableQualities) {
+  const source =
+    Array.isArray(availableQualities) && availableQualities.length > 0
+      ? availableQualities
+      : FALLBACK_QUALITIES;
+
+  const seen = new Set();
+  const options = [];
+
+  for (const q of source) {
+    const normalized = q === 'auto' ? 'default' : q;
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    options.push({
+      value: normalized,
+      label: QUALITY_LABELS[normalized] || normalized.toUpperCase(),
+    });
+  }
+
+  // Always guarantee Auto is available at the end
+  if (!seen.has('default')) {
+    options.push({ value: 'default', label: 'Auto' });
+  }
+
+  return options;
+}
 
 export default function SettingsDrawer({
   isOpen,
   onClose,
   prefs,
   actualQuality,
+  availableQualities,
   wakeLockActive,
   onChangeQuality,
   onToggleCaptions,
@@ -32,7 +58,8 @@ export default function SettingsDrawer({
 }) {
   if (!isOpen) return null;
 
-  const actualLabel = QUALITY_READABLE[actualQuality] || 'Auto';
+  const qualityOptions = buildQualityOptions(availableQualities);
+  const actualLabel = QUALITY_LABELS[actualQuality] || actualQuality || 'Auto';
 
   return (
     <div
@@ -44,7 +71,7 @@ export default function SettingsDrawer({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md rounded-3xl bg-surface border border-border-subtle p-5 sm:p-6 shadow-2xl space-y-5"
+        className="w-full max-w-md max-h-[88dvh] overflow-y-auto rounded-3xl bg-surface border border-border-subtle p-5 sm:p-6 shadow-2xl space-y-5"
       >
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -66,16 +93,16 @@ export default function SettingsDrawer({
           </button>
         </div>
 
-        {/* Video Quality Selector */}
+        {/* Dynamic Video Quality Selector (All available YouTube resolutions for this video) */}
         <div className="space-y-2.5">
           <div className="flex items-center justify-between text-sm">
             <span className="font-medium text-ivory">Video Quality</span>
             <span className="font-mono tabular-nums-strict text-xs text-peacock-bright">
-              Active: {actualLabel}
+              Active: {actualLabel.replace(' (Default)', '')}
             </span>
           </div>
           <div className="grid grid-cols-2 gap-2.5" role="radiogroup" aria-label="Video Quality">
-            {QUALITY_OPTIONS.map((opt) => {
+            {qualityOptions.map((opt) => {
               const selected = prefs.quality === opt.value;
               return (
                 <button
@@ -96,7 +123,7 @@ export default function SettingsDrawer({
             })}
           </div>
           <p className="text-xs text-moonstone">
-            Saved automatically for every episode. YouTube may adjust resolution briefly on slow networks.
+            Defaults to 720p HD, with all resolutions available for this video. Saved automatically.
           </p>
         </div>
 

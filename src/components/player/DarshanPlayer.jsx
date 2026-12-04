@@ -11,7 +11,6 @@ import ControlDock from '@/components/player/ControlDock';
 import SettingsDrawer from '@/components/player/SettingsDrawer';
 import TouchShield from '@/components/player/TouchShield';
 
-// Shared singleton loader for the YouTube IFrame API script
 let ytApiPromise = null;
 function loadYouTubeIframeAPI() {
   if (typeof window === 'undefined') return Promise.resolve(null);
@@ -42,7 +41,9 @@ export default function DarshanPlayer({
   initialSeconds = 0,
   autoPlayOnChange = false,
   overlayContent = null,
+  remoteControlRef = null,
   onSaveProgress,
+  onPlaybackStatusChange,
   onRequestPrev,
   onRequestNext,
   onEpisodeEnded,
@@ -57,6 +58,7 @@ export default function DarshanPlayer({
   const {
     prefs,
     prefsLoaded,
+    setVolume,
     adjustVolume,
     toggleMute,
     setQuality,
@@ -71,6 +73,7 @@ export default function DarshanPlayer({
   const [currentTime, setCurrentTime] = useState(initialSeconds);
   const [duration, setDuration] = useState(episode?.durationSeconds || 0);
   const [actualQuality, setActualQuality] = useState('hd720');
+  const [availableQualities, setAvailableQualities] = useState([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [touchLocked, setTouchLocked] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
@@ -81,49 +84,69 @@ export default function DarshanPlayer({
 
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
+  const availableQualitiesRef = useRef(availableQualities);
+  availableQualitiesRef.current = availableQualities;
   const onSaveProgressRef = useRef(onSaveProgress);
   onSaveProgressRef.current = onSaveProgress;
+  const onPlaybackStatusRef = useRef(onPlaybackStatusChange);
+  onPlaybackStatusRef.current = onPlaybackStatusChange;
   const onEpisodeEndedRef = useRef(onEpisodeEnded);
   onEpisodeEndedRef.current = onEpisodeEnded;
   const episodeRef = useRef(episode);
   episodeRef.current = episode;
 
-  const applyPreferencesToPlayer = useCallback((ytPlayer) => {
+  const syncQualityLevels = useCallback((ytPlayer) => {
     if (!ytPlayer) return;
-    const currentPrefs = prefsRef.current;
-
     try {
-      ytPlayer.setVolume(currentPrefs.volume);
-      if (currentPrefs.muted) {
-        ytPlayer.mute();
-      } else {
-        ytPlayer.unMute();
-      }
-    } catch {
-      // Ignore if player not ready
-    }
-
-    try {
-      if (currentPrefs.quality && currentPrefs.quality !== 'default') {
-        ytPlayer.setPlaybackQuality(currentPrefs.quality);
+      const levels = ytPlayer.getAvailableQualityLevels?.();
+      if (Array.isArray(levels) && levels.length > 0) {
+        setAvailableQualities(levels);
       }
       const q = ytPlayer.getPlaybackQuality?.();
       if (q) setActualQuality(q);
     } catch {
-      // Ignore if quality hint not yet available
-    }
-
-    try {
-      if (currentPrefs.captions) {
-        ytPlayer.loadModule?.('captions');
-      } else {
-        ytPlayer.unloadModule?.('captions');
-        ytPlayer.unloadModule?.('cc');
-      }
-    } catch {
-      // Captions module may not be loaded on this video
+      // Ignore transient reads
     }
   }, []);
+
+  const applyPreferencesToPlayer = useCallback(
+    (ytPlayer) => {
+      if (!ytPlayer) return;
+      const currentPrefs = prefsRef.current;
+
+      try {
+        ytPlayer.setVolume(currentPrefs.volume);
+        if (currentPrefs.muted) {
+          ytPlayer.mute();
+        } else {
+          ytPlayer.unMute();
+        }
+      } catch {
+        // Ignore if player not ready
+      }
+
+      try {
+        if (currentPrefs.quality && currentPrefs.quality !== 'default') {
+          ytPlayer.setPlaybackQuality(currentPrefs.quality);
+        }
+        syncQualityLevels(ytPlayer);
+      } catch {
+        // Ignore if quality hint not yet available
+      }
+
+      try {
+        if (currentPrefs.captions) {
+          ytPlayer.loadModule?.('captions');
+        } else {
+          ytPlayer.unloadModule?.('captions');
+          ytPlayer.unloadModule?.('cc');
+        }
+      } catch {
+        // Captions module may not be loaded on this video
+      }
+    },
+    [syncQualityLevels]
+  );
 
   const bumpControlsVisibility = useCallback(() => {
     setControlsVisible(true);
@@ -146,6 +169,79 @@ export default function DarshanPlayer({
       if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
     };
   }, [isFullscreen, isPlaying, bumpControlsVisibility]);
+
+  // Expose live imperative commands for Curator Remote Control
+  useEffect(() => {
+    if (!remoteControlRef) return;
+    remoteControlRef.current = {
+      play: () => {
+        setHasInteracted(true);
+        try {
+          applyPreferencesToPlayer(playerRef.current);
+          playerRef.current?.playVideo?.();
+        } catch {
+          // Ignore
+        }
+      },
+      pause: () => {
+        try {
+          playerRef.current?.pauseVideo?.();
+        } catch {
+          // Ignore
+        }
+      },
+      seekTo: (targetSec) => {
+        const safeSec = Math.max(0, Math.floor(Number(targetSec) || 0));
+        setCurrentTime(safeSec);
+        try {
+          playerRef.current?.seekTo?.(safeSec, true);
+          onSaveProgressRef.current?.(
+            safeSec,
+            duration,
+            isPlaying,
+            prefsRef.current,
+            availableQualitiesRef.current
+          );
+        } catch {
+          // Ignore
+        }
+      },
+      applyRemotePrefs: (nextPrefs) => {
+        if (!nextPrefs || typeof nextPrefs !== 'object') return;
+        if (typeof nextPrefs.volume === 'number') setVolume(nextPrefs.volume);
+        if (typeof nextPrefs.muted === 'boolean' && nextPrefs.muted !== prefsRef.current.muted) {
+          toggleMute();
+        }
+        if (typeof nextPrefs.quality === 'string') setQuality(nextPrefs.quality);
+        if (
+          typeof nextPrefs.captions === 'boolean' &&
+          nextPrefs.captions !== prefsRef.current.captions
+        ) {
+          toggleCaptions();
+        }
+      },
+    };
+  }, [
+    remoteControlRef,
+    duration,
+    isPlaying,
+    applyPreferencesToPlayer,
+    setVolume,
+    toggleMute,
+    setQuality,
+    toggleCaptions,
+  ]);
+
+  useEffect(() => {
+    if (!prefsLoaded) return;
+    onPlaybackStatusRef.current?.({
+      isPlaying,
+      seconds: currentTime,
+      duration,
+      prefs,
+      availableQualities,
+    });
+  }, [isPlaying, prefs, prefsLoaded, duration, currentTime, availableQualities]);
 
   // Mount YouTube IFrame Player once
   useEffect(() => {
@@ -194,6 +290,7 @@ export default function DarshanPlayer({
           onPlaybackQualityChange: (event) => {
             if (disposed) return;
             if (event.data) setActualQuality(event.data);
+            syncQualityLevels(event.target);
           },
           onStateChange: (event) => {
             if (disposed) return;
@@ -215,7 +312,13 @@ export default function DarshanPlayer({
                 event.target.getDuration?.() || episodeRef.current?.durationSeconds || 0
               );
               setCurrentTime(sec);
-              onSaveProgressRef.current?.(sec, dur);
+              onSaveProgressRef.current?.(
+                sec,
+                dur,
+                false,
+                prefsRef.current,
+                availableQualitiesRef.current
+              );
             } else if (state === YT.PlayerState.ENDED) {
               setIsPlaying(false);
               const dur = Math.floor(
@@ -260,6 +363,7 @@ export default function DarshanPlayer({
 
     lastLoadedVideoRef.current = episode.videoId;
     setPlayerError('');
+    setAvailableQualities([]);
     const startSec = getBufferedResumeTime(initialSeconds);
     setCurrentTime(startSec);
     setDuration(episode.durationSeconds || 0);
@@ -312,7 +416,13 @@ export default function DarshanPlayer({
 
         tickCount += 1;
         if (tickCount % 3 === 0) {
-          onSaveProgressRef.current?.(sec, dur);
+          onSaveProgressRef.current?.(
+            sec,
+            dur,
+            true,
+            prefsRef.current,
+            availableQualitiesRef.current
+          );
         }
       } catch {
         // Ignore transient reads
@@ -331,7 +441,13 @@ export default function DarshanPlayer({
         const dur = Math.floor(
           playerRef.current.getDuration?.() || episodeRef.current?.durationSeconds || 0
         );
-        onSaveProgressRef.current?.(sec, dur);
+        onSaveProgressRef.current?.(
+          sec,
+          dur,
+          false,
+          prefsRef.current,
+          availableQualitiesRef.current
+        );
       } catch {
         // Ignore
       }
@@ -396,7 +512,13 @@ export default function DarshanPlayer({
     if (!playerRef.current) return;
     try {
       playerRef.current.seekTo(targetSec, true);
-      onSaveProgressRef.current?.(targetSec, duration);
+      onSaveProgressRef.current?.(
+        targetSec,
+        duration,
+        isPlaying,
+        prefsRef.current,
+        availableQualitiesRef.current
+      );
     } catch {
       // Ignore
     }
@@ -451,10 +573,8 @@ export default function DarshanPlayer({
           isFullscreen ? 'flex-1 h-full' : 'aspect-video'
         }`}
       >
-        {/* YouTube IFrame Mount Target */}
         <div ref={playerHostRef} className="w-full h-full" />
 
-        {/* Transparent tap catcher over video */}
         {hasInteracted && !playerError && !touchLocked && !overlayContent && (
           <div
             onClick={() => {
@@ -473,7 +593,6 @@ export default function DarshanPlayer({
           />
         )}
 
-        {/* Volume HUD Toast */}
         {volumeToast && (
           <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30 rounded-2xl bg-canvas/90 border border-diya/40 px-4 py-2 text-sm font-mono tabular-nums-strict text-ivory inline-flex items-center gap-2 shadow-xl pointer-events-none">
             {volumeToast === 'Muted' ? (
@@ -485,7 +604,6 @@ export default function DarshanPlayer({
           </div>
         )}
 
-        {/* 1-Tap Diya-Gold Resume Curtain */}
         {!hasInteracted && !playerError && !overlayContent && (
           <ResumeCurtain
             playlistTitle={playlist?.title}
@@ -497,10 +615,8 @@ export default function DarshanPlayer({
           />
         )}
 
-        {/* Completion Choice Overlay (Works in both Normal View and Fullscreen Landscape) */}
         {overlayContent}
 
-        {/* Non-Embeddable / Playback Error State */}
         {playerError && !overlayContent && (
           <div className="absolute inset-0 z-30 flex items-center justify-center bg-canvas/95 p-6 text-center">
             <div className="max-w-md space-y-4">
@@ -539,10 +655,8 @@ export default function DarshanPlayer({
           </div>
         )}
 
-        {/* Accidental-Tap Touch-Shield */}
         <TouchShield isLocked={touchLocked} onUnlock={() => setTouchLocked(false)} />
 
-        {/* Fullscreen Top Episode Title Bar */}
         {isFullscreen && hasInteracted && !overlayContent && (
           <div
             className={`absolute inset-x-0 top-0 z-20 px-5 py-4 bg-gradient-to-b from-canvas/90 to-transparent pointer-events-none transition-opacity duration-200 ${
@@ -559,7 +673,6 @@ export default function DarshanPlayer({
           </div>
         )}
 
-        {/* Fullscreen Overlay ControlDock */}
         {isFullscreen && !overlayContent && (
           <ControlDock
             isPlaying={isPlaying}
@@ -591,7 +704,6 @@ export default function DarshanPlayer({
         )}
       </div>
 
-      {/* Normal View: Episode Info + Docked Controls */}
       {!isFullscreen && (
         <>
           <div className="px-4 sm:px-5 pt-4 pb-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -636,12 +748,12 @@ export default function DarshanPlayer({
         </>
       )}
 
-      {/* Minimal Settings Drawer */}
       <SettingsDrawer
         isOpen={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         prefs={prefs}
         actualQuality={actualQuality}
+        availableQualities={availableQualities}
         wakeLockActive={wakeLockActive}
         onChangeQuality={setQuality}
         onToggleCaptions={toggleCaptions}
