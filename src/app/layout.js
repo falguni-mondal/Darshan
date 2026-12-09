@@ -62,7 +62,10 @@ export default function RootLayout({ children }) {
       suppressHydrationWarning
       className={`${bricolage.variable} ${jakarta.variable} ${bengali.variable} ${jetbrainsMono.variable} dark`}
     >
-      <body className="bg-canvas text-ivory font-sans antialiased selection:bg-diya/30 selection:text-ivory">
+      <body
+        suppressHydrationWarning
+        className="bg-canvas text-ivory font-sans antialiased selection:bg-diya/30 selection:text-ivory"
+      >
         {children}
       </body>
     </html>

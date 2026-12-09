@@ -78,7 +78,7 @@ export default function BackupModal({ isOpen, onClose, onRestored }) {
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-canvas/90 backdrop-blur-md p-4"
+      className="fixed inset-0 z-[60] flex items-center justify-center darshan-surface-overlay p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="backup-modal-title"
@@ -108,7 +108,6 @@ export default function BackupModal({ isOpen, onClose, onRestored }) {
           </button>
         </div>
 
-        {/* Export Section */}
         <div className="rounded-2xl bg-surface-elevated border border-border-subtle p-4 space-y-4">
           <h3 className="font-display text-base font-semibold text-ivory">Export Current State</h3>
           {qrSafe ? (
@@ -141,7 +140,6 @@ export default function BackupModal({ isOpen, onClose, onRestored }) {
           </div>
         </div>
 
-        {/* Restore Section */}
         <div className="rounded-2xl bg-surface-elevated border border-border-subtle p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h3 className="font-display text-base font-semibold text-ivory">Restore from Backup</h3>

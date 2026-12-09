@@ -8,59 +8,46 @@
   --color-surface-hover: #222C40;
   --color-border-subtle: #253045;
 
-  /* Focal Accents */
   --color-diya: #E6A832;
   --color-diya-hover: #F2BA4E;
-  --color-diya-muted: #4A3714;
+  --color-diya-muted: #5C4314;
+
   --color-peacock: #1E7E7A;
   --color-peacock-bright: #28A39E;
 
-  /* Text Hierarchy (WCAG AAA on #0A0D14) */
   --color-ivory: #F5EFE6;
   --color-moonstone: #9EA6B5;
 
-  /* Typography Families (bound to next/font CSS variables) */
-  --font-display: var(--font-bricolage), var(--font-bengali), system-ui, sans-serif;
-  --font-sans: var(--font-jakarta), var(--font-bengali), system-ui, sans-serif;
-  --font-mono: var(--font-jetbrains), ui-monospace, monospace;
+  /* Typography */
+  --font-display: var(--font-bricolage), var(--font-bengali), sans-serif;
+  --font-sans: var(--font-jakarta), var(--font-bengali), sans-serif;
+  --font-mono: var(--font-jetbrains), monospace;
 }
 
-@layer base {
-  html {
-    background-color: #0A0D14;
-    color: #F5EFE6;
-    color-scheme: dark;
-    -webkit-tap-highlight-color: transparent;
-  }
-
-  body {
-    background-color: #0A0D14;
-    background-image:
-      radial-gradient(ellipse 80% 45% at 50% -10%, rgba(30, 126, 122, 0.14), transparent 70%),
-      radial-gradient(ellipse 50% 30% at 85% 0%, rgba(230, 168, 50, 0.08), transparent 65%);
-    background-attachment: fixed;
-    color: #F5EFE6;
-    font-family: var(--font-sans);
-    min-height: 100dvh;
-    overflow-x: hidden;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-  }
-
-  /* High-visibility focus ring for accessibility */
-  :focus-visible {
-    outline: 2px solid #E6A832;
-    outline-offset: 2px;
-  }
+html,
+body {
+  background-color: #0A0D14;
+  color: #F5EFE6;
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
 }
 
-/* Tabular numbers utility for zero-jitter timers and episode counters */
 .tabular-nums-strict {
   font-variant-numeric: tabular-nums;
-  font-feature-settings: "tnum" 1;
 }
 
-/* Tactile senior-friendly seek slider thumb (Firefox + Chromium) */
+/* GPU-friendly dark modal overlay (replaces expensive backdrop-blur on 2017-2018 phones) */
+.darshan-surface-overlay {
+  background-color: rgba(10, 13, 20, 0.94);
+}
+
+/* Skip offscreen layout & paint work for long 200+ episode lists */
+.darshan-list-item {
+  content-visibility: auto;
+  contain-intrinsic-size: 76px;
+}
+
+/* Tactile 22px Seek Slider Thumb for Senior Usability */
 .darshan-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
@@ -68,8 +55,8 @@
   height: 22px;
   border-radius: 9999px;
   background: #E6A832;
-  border: 3px solid #0A0D14;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+  border: 2px solid #0A0D14;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
   cursor: pointer;
 }
 
@@ -78,31 +65,11 @@
   height: 22px;
   border-radius: 9999px;
   background: #E6A832;
-  border: 3px solid #0A0D14;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+  border: 2px solid #0A0D14;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
   cursor: pointer;
 }
 
-/* Subtle custom dark scrollbar */
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-::-webkit-scrollbar-track {
-  background: #0A0D14;
-}
-
-::-webkit-scrollbar-thumb {
-  background: #253045;
-  border-radius: 9999px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: #364561;
-}
-
-/* Honor reduced motion preference */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

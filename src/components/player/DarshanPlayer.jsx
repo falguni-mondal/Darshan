@@ -53,6 +53,7 @@ export default function DarshanPlayer({
   const playerRef = useRef(null);
   const hideTimerRef = useRef(null);
   const volumeToastTimerRef = useRef(null);
+  const captionEnforceTimerRef = useRef(null);
   const lastLoadedVideoRef = useRef(null);
 
   const {
@@ -109,43 +110,70 @@ export default function DarshanPlayer({
     }
   }, []);
 
+  // Strong, multi-layer enforcement for Captions (CC)
+  const enforceCaptions = useCallback((ytPlayer, enableCaptions) => {
+    if (!ytPlayer) return;
+    try {
+      if (enableCaptions) {
+        ytPlayer.loadModule?.('captions');
+        const tracks = ytPlayer.getOption?.('captions', 'tracklist');
+        if (Array.isArray(tracks) && tracks.length > 0) {
+          ytPlayer.setOption?.('captions', 'track', tracks[0]);
+        }
+      } else {
+        // Explicitly clear active track first, then unload both caption modules
+        ytPlayer.setOption?.('captions', 'track', {});
+        ytPlayer.setOption?.('cc', 'track', {});
+        ytPlayer.unloadModule?.('captions');
+        ytPlayer.unloadModule?.('cc');
+      }
+    } catch {
+      // Captions module not active on this video
+    }
+  }, []);
+
   const applyPreferencesToPlayer = useCallback(
-    (ytPlayer) => {
+    (ytPlayer, forceQualityFlush = false) => {
       if (!ytPlayer) return;
       const currentPrefs = prefsRef.current;
 
+      // 1. Player Audio Volume (always unMute before setVolume when > 0)
       try {
-        ytPlayer.setVolume(currentPrefs.volume);
-        if (currentPrefs.muted) {
-          ytPlayer.mute();
+        if (currentPrefs.muted || currentPrefs.volume === 0) {
+          ytPlayer.mute?.();
+          ytPlayer.setVolume?.(0);
         } else {
-          ytPlayer.unMute();
+          ytPlayer.unMute?.();
+          ytPlayer.setVolume?.(currentPrefs.volume);
         }
       } catch {
         // Ignore if player not ready
       }
 
+      // 2. Video Quality Hint + Range Enforcement
       try {
         if (currentPrefs.quality && currentPrefs.quality !== 'default') {
-          ytPlayer.setPlaybackQuality(currentPrefs.quality);
+          ytPlayer.setPlaybackQualityRange?.(currentPrefs.quality, currentPrefs.quality);
+          ytPlayer.setPlaybackQuality?.(currentPrefs.quality);
+          if (forceQualityFlush) {
+            const nowSec = ytPlayer.getCurrentTime?.() || 0;
+            if (nowSec > 0) {
+              ytPlayer.seekTo?.(nowSec, true);
+            }
+          }
+        } else if (forceQualityFlush) {
+          ytPlayer.setPlaybackQualityRange?.('tiny', 'highres');
+          ytPlayer.setPlaybackQuality?.('default');
         }
         syncQualityLevels(ytPlayer);
       } catch {
-        // Ignore if quality hint not yet available
+        // Ignore if quality hint not available
       }
 
-      try {
-        if (currentPrefs.captions) {
-          ytPlayer.loadModule?.('captions');
-        } else {
-          ytPlayer.unloadModule?.('captions');
-          ytPlayer.unloadModule?.('cc');
-        }
-      } catch {
-        // Captions module may not be loaded on this video
-      }
+      // 3. Captions / CC Enforcement
+      enforceCaptions(ytPlayer, currentPrefs.captions);
     },
-    [syncQualityLevels]
+    [syncQualityLevels, enforceCaptions]
   );
 
   const bumpControlsVisibility = useCallback(() => {
@@ -303,6 +331,16 @@ export default function DarshanPlayer({
               setHasInteracted(true);
               setPlayerError('');
               applyPreferencesToPlayer(event.target);
+
+              // Re-enforce captions 600ms after playback begins (after YouTube lazy-loads CC module)
+              if (captionEnforceTimerRef.current) clearTimeout(captionEnforceTimerRef.current);
+              captionEnforceTimerRef.current = setTimeout(() => {
+                if (!disposed && playerRef.current) {
+                  enforceCaptions(playerRef.current, prefsRef.current.captions);
+                  syncQualityLevels(playerRef.current);
+                }
+              }, 600);
+
               const dur = event.target.getDuration?.() || episodeRef.current?.durationSeconds || 0;
               if (dur > 0) setDuration(dur);
             } else if (state === YT.PlayerState.PAUSED) {
@@ -344,6 +382,7 @@ export default function DarshanPlayer({
 
     return () => {
       disposed = true;
+      if (captionEnforceTimerRef.current) clearTimeout(captionEnforceTimerRef.current);
       if (playerRef.current) {
         try {
           playerRef.current.destroy();
@@ -395,10 +434,17 @@ export default function DarshanPlayer({
     applyPreferencesToPlayer,
   ]);
 
+  // Re-apply prefs immediately whenever user adjusts Volume, Quality, or Captions
   useEffect(() => {
     if (!isPlayerReady || !playerRef.current) return;
-    applyPreferencesToPlayer(playerRef.current);
-  }, [prefs, isPlayerReady, applyPreferencesToPlayer]);
+    applyPreferencesToPlayer(playerRef.current, false);
+  }, [prefs.volume, prefs.muted, prefs.captions, isPlayerReady, applyPreferencesToPlayer]);
+
+  // Flush buffer when user explicitly switches Quality
+  useEffect(() => {
+    if (!isPlayerReady || !playerRef.current) return;
+    applyPreferencesToPlayer(playerRef.current, true);
+  }, [prefs.quality, isPlayerReady, applyPreferencesToPlayer]);
 
   // 1-second UI clock + 3-second persistent heartbeat while playing
   useEffect(() => {
@@ -432,7 +478,6 @@ export default function DarshanPlayer({
     return () => clearInterval(interval);
   }, [isPlaying]);
 
-  // Flush exact timestamp when tab is hidden or screen turns off
   useEffect(() => {
     function flushCurrentTimestamp() {
       if (!playerRef.current) return;
@@ -529,14 +574,14 @@ export default function DarshanPlayer({
     const base = prefs.muted ? 0 : prefs.volume;
     const next = Math.min(100, Math.max(0, base + delta));
     adjustVolume(delta);
-    flashVolumeHud(next === 0 ? 'Muted' : `Volume ${next}%`);
+    flashVolumeHud(next === 0 ? 'Muted' : `Player Volume ${next}%`);
   }
 
   function handleMuteToggle() {
     bumpControlsVisibility();
     const willMute = !prefs.muted;
     toggleMute();
-    flashVolumeHud(willMute ? 'Muted' : `Volume ${prefs.volume || 50}%`);
+    flashVolumeHud(willMute ? 'Muted' : `Player Volume ${prefs.volume || 50}%`);
   }
 
   function getLiveTimes() {
@@ -567,7 +612,6 @@ export default function DarshanPlayer({
       onMouseMove={bumpControlsVisibility}
       className={outerContainerClass}
     >
-      {/* Video Viewport */}
       <div
         className={`relative w-full bg-black overflow-hidden ${
           isFullscreen ? 'flex-1 h-full' : 'aspect-video'

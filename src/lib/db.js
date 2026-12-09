@@ -16,9 +16,7 @@ class DarshanDatabase extends Dexie {
     super('DarshanCinemaDB');
 
     this.version(1).stores({
-      // id = YouTube playlistId
       playlists: 'id, addedAt, fetchedAt',
-      // videoId = primary key for automatic in-place deduplication
       unfinishedQueue: 'videoId, playlistId, savedAt',
     });
   }
@@ -45,15 +43,6 @@ export async function savePlaylistToDb(playlist) {
   return record;
 }
 
-export async function getPlaylistFromDb(playlistId) {
-  if (!db || !playlistId) return null;
-  try {
-    return (await db.playlists.get(playlistId)) || null;
-  } catch {
-    return null;
-  }
-}
-
 export async function getAllPlaylistsFromDb() {
   if (!db) return [];
   try {
@@ -66,7 +55,6 @@ export async function getAllPlaylistsFromDb() {
 export async function deletePlaylistFromDb(playlistId) {
   if (!db || !playlistId) return;
   await db.playlists.delete(playlistId);
-  // Also clean up any unfinished episodes belonging to the deleted playlist
   await db.unfinishedQueue.where('playlistId').equals(playlistId).delete();
 }
 
@@ -92,7 +80,6 @@ export async function upsertUnfinishedEpisode(entry) {
 
     await db.unfinishedQueue.put(record);
 
-    // Enforce Automatic Queue Hygiene: cap at 10 most recent items
     const allSorted = await db.unfinishedQueue.orderBy('savedAt').reverse().toArray();
     if (allSorted.length > UNFINISHED_QUEUE_CAP) {
       const toRemove = allSorted.slice(UNFINISHED_QUEUE_CAP).map((item) => item.videoId);
@@ -103,7 +90,6 @@ export async function upsertUnfinishedEpisode(entry) {
     saveFallbackUnfinishedQueue(capped);
     return record;
   } catch {
-    // Graceful localStorage fallback if IndexedDB is blocked
     const current = getFallbackUnfinishedQueue().filter((item) => item.videoId !== record.videoId);
     const next = [record, ...current].slice(0, UNFINISHED_QUEUE_CAP);
     saveFallbackUnfinishedQueue(next);

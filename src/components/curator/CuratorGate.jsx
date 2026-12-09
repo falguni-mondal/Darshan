@@ -45,7 +45,6 @@ export default function CuratorGate({ isOpen, onClose, onUnlocked }) {
     setPin((prev) => prev.slice(0, -1));
   }, []);
 
-  // Support keyboard number entry on desktop
   useEffect(() => {
     if (!isOpen) return;
     function onKeyDown(e) {
@@ -67,7 +66,7 @@ export default function CuratorGate({ isOpen, onClose, onUnlocked }) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-canvas/85 backdrop-blur-md p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center darshan-surface-overlay p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="curator-gate-title"
@@ -83,10 +82,10 @@ export default function CuratorGate({ isOpen, onClose, onUnlocked }) {
                 id="curator-gate-title"
                 className="font-display text-xl font-bold text-ivory"
               >
-                Curator Mode
+                Admin Mode
               </h2>
               <p className="text-sm text-moonstone">
-                Enter your 4-digit PIN to manage playlists
+                Enter your 4-digit PIN to open Admin Control
               </p>
             </div>
           </div>

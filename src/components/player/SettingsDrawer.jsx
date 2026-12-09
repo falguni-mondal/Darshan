@@ -37,7 +37,6 @@ export function buildQualityOptions(availableQualities) {
     });
   }
 
-  // Always guarantee Auto is available at the end
   if (!seen.has('default')) {
     options.push({ value: 'default', label: 'Auto' });
   }
@@ -63,7 +62,7 @@ export default function SettingsDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-canvas/80 backdrop-blur-sm p-3 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center darshan-surface-overlay p-3 sm:p-4"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -93,7 +92,6 @@ export default function SettingsDrawer({
           </button>
         </div>
 
-        {/* Dynamic Video Quality Selector (All available YouTube resolutions for this video) */}
         <div className="space-y-2.5">
           <div className="flex items-center justify-between text-sm">
             <span className="font-medium text-ivory">Video Quality</span>
@@ -127,7 +125,6 @@ export default function SettingsDrawer({
           </p>
         </div>
 
-        {/* Captions Toggle */}
         <div className="flex items-center justify-between gap-4 rounded-2xl bg-surface-elevated border border-border-subtle p-4">
           <div className="flex items-center gap-3">
             <Subtitles className="w-5 h-5 text-diya shrink-0" />
@@ -153,7 +150,6 @@ export default function SettingsDrawer({
           </button>
         </div>
 
-        {/* Touch-Shield Padlock */}
         <button
           type="button"
           onClick={() => {
@@ -176,7 +172,6 @@ export default function SettingsDrawer({
           <span className="text-xs font-semibold text-diya">Activate</span>
         </button>
 
-        {/* Wake Lock Indicator */}
         <div className="flex items-center gap-2 text-xs text-moonstone pt-1">
           <Sun className="w-4 h-4 text-peacock-bright shrink-0" />
           <span>

@@ -6,15 +6,15 @@ import { formatTime, formatRemainingTime } from '@/lib/youtube';
 export default function UnfinishedList({
   isOpen,
   onClose,
-  unfinishedEpisodes,
+  unfinishedEpisodes = [],
   activeVideoId,
-  onResumeUnfinished,
+  onResume,
 }) {
   if (!isOpen) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-canvas/85 backdrop-blur-md sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center darshan-surface-overlay sm:p-4"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -24,7 +24,6 @@ export default function UnfinishedList({
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-2xl max-h-[88dvh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-surface border border-border-subtle shadow-2xl overflow-hidden"
       >
-        {/* Header */}
         <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-border-subtle shrink-0">
           <div>
             <h2
@@ -47,14 +46,11 @@ export default function UnfinishedList({
           </button>
         </div>
 
-        {/* Episode Cards */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3">
           {unfinishedEpisodes.length === 0 ? (
             <div className="rounded-2xl bg-surface-elevated/60 border border-border-subtle p-8 text-center space-y-2">
               <Clock className="w-8 h-8 text-moonstone mx-auto" />
-              <p className="text-base text-ivory font-medium">
-                কোনো অসম্পূর্ণ পর্ব নেই
-              </p>
+              <p className="text-base text-ivory font-medium">কোনো অসম্পূর্ণ পর্ব নেই</p>
               <p className="text-sm text-moonstone">
                 All caught up — no unfinished episodes right now.
               </p>
@@ -72,21 +68,22 @@ export default function UnfinishedList({
                   key={item.videoId}
                   type="button"
                   onClick={() => {
-                    onResumeUnfinished(item);
+                    onResume?.(item);
                     onClose();
                   }}
-                  className={`group w-full text-left rounded-2xl border p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-3.5 transition-colors duration-150 cursor-pointer ${
+                  className={`darshan-list-item group w-full text-left rounded-2xl border p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-3.5 transition-colors duration-150 cursor-pointer ${
                     isCurrentlyPlaying
                       ? 'bg-diya-muted/25 border-diya/60'
                       : 'bg-surface-elevated hover:bg-surface-hover border-border-subtle'
                   }`}
                 >
-                  {/* Thumbnail + progress bar */}
                   <div className="relative w-full sm:w-36 aspect-video rounded-xl overflow-hidden bg-canvas shrink-0">
                     {item.thumbnailUrl && (
                       <img
-                        src={item.thumbnailUrl}
+                        src={item.thumbnailUrl.replace('hqdefault.jpg', 'mqdefault.jpg')}
                         alt={item.title}
+                        loading="lazy"
+                        decoding="async"
                         className="w-full h-full object-cover"
                       />
                     )}
@@ -100,7 +97,6 @@ export default function UnfinishedList({
                     </div>
                   </div>
 
-                  {/* Episode Info */}
                   <div className="min-w-0 flex-1 space-y-1">
                     <p className="text-xs sm:text-sm font-medium text-diya truncate">
                       {item.playlistTitle} · পর্ব {item.episodeIndex + 1}

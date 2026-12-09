@@ -25,6 +25,7 @@ import {
   saveActiveSession,
   clearActiveSession,
   clearLastWatchedSnapshot,
+  deletePlaylistProgress,
 } from '@/lib/storage';
 import { formatTime } from '@/lib/youtube';
 import BackupModal from '@/components/curator/BackupModal';
@@ -32,9 +33,9 @@ import BackupModal from '@/components/curator/BackupModal';
 export default function PlaylistManager({
   isOpen,
   onClose,
-  playlists,
+  playlists = [],
   activeSession,
-  unfinishedEpisodes,
+  unfinishedEpisodes = [],
   onSelectEpisode,
   onStateChanged,
 }) {
@@ -45,6 +46,7 @@ export default function PlaylistManager({
   const [successMsg, setSuccessMsg] = useState('');
   const [inspectPlaylistId, setInspectPlaylistId] = useState('');
   const [episodeSearch, setEpisodeSearch] = useState('');
+  const [visibleCount, setVisibleCount] = useState(30);
   const [confirmDeleteId, setConfirmDeleteId] = useState('');
   const [backupOpen, setBackupOpen] = useState(false);
 
@@ -86,8 +88,8 @@ export default function PlaylistManager({
 
       const saved = await savePlaylistToDb(data);
       setInspectPlaylistId(saved.id);
+      setVisibleCount(30);
 
-      // If no active session exists yet, automatically start at Episode 1
       if (!activeSession && saved.episodes.length > 0) {
         const firstEp = saved.episodes[0];
         saveActiveSession({
@@ -122,12 +124,16 @@ export default function PlaylistManager({
 
   async function handleDeletePlaylist(playlistId) {
     await deletePlaylistFromDb(playlistId);
+    deletePlaylistProgress(playlistId);
     if (activeSession?.playlistId === playlistId) {
       clearActiveSession();
       clearLastWatchedSnapshot();
     }
     setConfirmDeleteId('');
-    if (inspectPlaylistId === playlistId) setInspectPlaylistId('');
+    if (inspectPlaylistId === playlistId) {
+      setInspectPlaylistId('');
+      setVisibleCount(30);
+    }
     setSuccessMsg('Playlist removed.');
     if (onStateChanged) onStateChanged();
   }
@@ -149,7 +155,7 @@ export default function PlaylistManager({
   return (
     <>
       <div
-        className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-canvas/85 backdrop-blur-md sm:p-4"
+        className="fixed inset-0 z-50 flex items-end sm:items-center justify-center darshan-surface-overlay sm:p-4"
         role="dialog"
         aria-modal="true"
         aria-labelledby="curator-panel-title"
@@ -276,8 +282,10 @@ export default function PlaylistManager({
                         <div className="flex gap-3">
                           {pl.thumbnailUrl && (
                             <img
-                              src={pl.thumbnailUrl}
+                              src={pl.thumbnailUrl.replace('hqdefault.jpg', 'mqdefault.jpg')}
                               alt={pl.title}
+                              loading="lazy"
+                              decoding="async"
                               className="w-20 h-14 rounded-lg object-cover bg-canvas shrink-0"
                             />
                           )}
@@ -313,7 +321,10 @@ export default function PlaylistManager({
                         <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => setInspectPlaylistId(pl.id)}
+                            onClick={() => {
+                              setInspectPlaylistId(pl.id);
+                              setVisibleCount(30);
+                            }}
                             className="flex-1 min-h-[40px] px-3 rounded-xl bg-surface hover:bg-surface-hover border border-border-subtle text-xs font-medium text-ivory transition-colors duration-150 cursor-pointer"
                           >
                             Browse Episodes
@@ -368,7 +379,7 @@ export default function PlaylistManager({
               )}
             </div>
 
-            {/* Episode Explorer for Selected Playlist */}
+            {/* Episode Explorer for Selected Playlist (Chunked to 30 items for Older Devices) */}
             {selectedPlaylist && (
               <div className="space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -380,7 +391,10 @@ export default function PlaylistManager({
                     <input
                       type="text"
                       value={episodeSearch}
-                      onChange={(e) => setEpisodeSearch(e.target.value)}
+                      onChange={(e) => {
+                        setEpisodeSearch(e.target.value);
+                        setVisibleCount(30);
+                      }}
                       placeholder="Filter by # or title..."
                       className="w-full min-h-[42px] rounded-xl bg-canvas border border-border-subtle pl-10 pr-3 text-sm text-ivory placeholder:text-moonstone/60 focus:border-diya focus:outline-none"
                     />
@@ -388,7 +402,7 @@ export default function PlaylistManager({
                 </div>
 
                 <div className="max-h-72 overflow-y-auto rounded-2xl bg-canvas border border-border-subtle divide-y divide-border-subtle/60">
-                  {filteredEpisodes.map((ep) => {
+                  {filteredEpisodes.slice(0, visibleCount).map((ep) => {
                     const isCurrent =
                       activeSession?.playlistId === selectedPlaylist.id &&
                       activeSession?.videoId === ep.videoId;
@@ -396,7 +410,7 @@ export default function PlaylistManager({
                     return (
                       <div
                         key={`${ep.videoId}-${ep.episodeIndex}`}
-                        className={`flex items-center justify-between gap-3 p-3 transition-colors duration-150 ${
+                        className={`darshan-list-item flex items-center justify-between gap-3 p-3 transition-colors duration-150 ${
                           isCurrent ? 'bg-diya-muted/30' : 'hover:bg-surface-elevated/60'
                         }`}
                       >
@@ -404,12 +418,15 @@ export default function PlaylistManager({
                           <span className="font-mono tabular-nums-strict text-xs text-moonstone w-8 shrink-0 text-right">
                             #{ep.episodeIndex + 1}
                           </span>
-                          <img
-                            src={ep.thumbnailUrl}
-                            alt=""
-                            loading="lazy"
-                            className="w-16 h-10 rounded-md object-cover bg-surface shrink-0"
-                          />
+                          {ep.thumbnailUrl && (
+                            <img
+                              src={ep.thumbnailUrl.replace('hqdefault.jpg', 'mqdefault.jpg')}
+                              alt=""
+                              loading="lazy"
+                              decoding="async"
+                              className="w-16 h-10 rounded-md object-cover bg-surface shrink-0"
+                            />
+                          )}
                           <div className="min-w-0">
                             <p className="text-sm font-medium text-ivory truncate">
                               {ep.title}
@@ -439,6 +456,19 @@ export default function PlaylistManager({
                       </div>
                     );
                   })}
+
+                  {filteredEpisodes.length > visibleCount && (
+                    <div className="p-3 text-center">
+                      <button
+                        type="button"
+                        onClick={() => setVisibleCount((c) => c + 30)}
+                        className="min-h-[42px] px-5 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border-subtle text-xs font-semibold text-diya cursor-pointer"
+                      >
+                        Load 30 More ({filteredEpisodes.length - visibleCount} remaining)
+                      </button>
+                    </div>
+                  )}
+
                   {filteredEpisodes.length === 0 && (
                     <p className="p-5 text-center text-sm text-moonstone">
                       No episodes match &ldquo;{episodeSearch}&rdquo;.
